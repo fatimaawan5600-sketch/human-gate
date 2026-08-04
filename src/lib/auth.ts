@@ -11,16 +11,17 @@ import type { Address, Hex } from 'viem';
 // Nonce expiry time: 5 minutes
 const NONCE_EXPIRY_MS = 5 * 60 * 1000;
 
-// In-memory nonce store
-// NOTE: In production, this should be moved to Redis or a database
-// to support horizontal scaling and persistence across restarts
+// In-memory nonce store (dev-mode-safe: survives Next.js hot-reload)
+// Suitable for single-instance deployment; use Redis/database for multi-instance scaling
 interface NonceData {
   address: Address;
   timestamp: number;
   used: boolean;
 }
 
-const nonceStore = new Map<string, NonceData>();
+// Store on globalThis to survive Next.js hot-reload in dev mode
+const nonceStore = (globalThis as any).__humanGateNonceStore as Map<string, NonceData> | undefined 
+  ?? ((globalThis as any).__humanGateNonceStore = new Map<string, NonceData>());
 
 /**
  * Generate a random nonce (cryptographically secure)

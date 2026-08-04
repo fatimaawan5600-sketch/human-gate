@@ -1,1 +1,3 @@
-# Code quality/linting rules — clean code ke liye
+{
+  "extends": ["next/core-web-vitals"]
+}

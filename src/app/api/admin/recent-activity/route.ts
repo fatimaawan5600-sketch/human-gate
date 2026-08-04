@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { adminViemClient } from '@/lib/adminViemClient';
-import { parseAbiItem, type Log } from 'viem';
+import { adminViemClient, withTimeout } from '@/lib/adminViemClient';
+import { parseAbiItem, type Log, type GetLogsReturnType } from 'viem';
 import SBTContract from '@/contracts/SBT.json';
 import AirdropContract from '@/contracts/Airdrop.json';
 import { requireAdminAuth } from '@/lib/adminAuth';
@@ -25,10 +25,10 @@ const CHUNK_SIZE = 2048n;
 
 /**
  * Number of chunks to fetch in parallel per batch
- * Tuned to 10 concurrent requests - tested reliable without rate limits
- * With ~47 chunks total (95K blocks ÷ 2048), this means ~5 batches
+ * REDUCED from 10 to 5 to avoid overwhelming public RPC with concurrent requests
+ * With ~186 chunks total (380K blocks ÷ 2048), this means ~37 batches
  */
-const PARALLEL_BATCH_SIZE = 10;
+const PARALLEL_BATCH_SIZE = 5;
 
 /**
  * Cache configuration for stale-while-revalidate pattern
@@ -38,6 +38,13 @@ const PARALLEL_BATCH_SIZE = 10;
  */
 const CACHE_FRESH_TTL_MS = 60_000; // 60 seconds
 const CACHE_MAX_STALE_MS = 600_000; // 10 minutes
+
+/**
+ * Total operation timeout for fetching fresh activity
+ * Prevents endpoint from hanging indefinitely if RPC is unresponsive
+ * Set to 2 minutes to accommodate ~186 chunks across ~37 batches
+ */
+const TOTAL_FETCH_TIMEOUT_MS = 120_000; // 2 minutes
 
 /**
  * Activity event type
@@ -112,7 +119,7 @@ async function fetchLogsInChunks(
     const batchPromises = batch.map(({ from, to }) =>
       adminViemClient.getLogs({
         address,
-        event: parseAbiItem(eventSignature),
+        event: parseAbiItem(eventSignature) as any,
         fromBlock: from,
         toBlock: to,
       })
@@ -161,26 +168,32 @@ async function fetchFreshActivity(): Promise<{
   );
 
   // Process mint events
-  const mintEvents: Array<ActivityEvent & { rawBlockNumber: bigint }> = sbtMintedLogs.map(log => ({
-    type: 'mint' as const,
-    walletAddress: (log.args as any).recipient as string,
-    truncatedAddress: truncateAddress((log.args as any).recipient as string),
-    txHash: log.transactionHash || '',
-    blockNumber: Number(log.blockNumber),
-    rawBlockNumber: log.blockNumber || 0n,
-    timestamp: '', // Will be filled after fetching block timestamps
-  }));
+  const mintEvents: Array<ActivityEvent & { rawBlockNumber: bigint }> = sbtMintedLogs.map(log => {
+    const typedLog = log as any;
+    return {
+      type: 'mint' as const,
+      walletAddress: typedLog.args.recipient as string,
+      truncatedAddress: truncateAddress(typedLog.args.recipient as string),
+      txHash: log.transactionHash || '',
+      blockNumber: Number(log.blockNumber),
+      rawBlockNumber: log.blockNumber || 0n,
+      timestamp: '', // Will be filled after fetching block timestamps
+    };
+  });
 
   // Process claim events
-  const claimEvents: Array<ActivityEvent & { rawBlockNumber: bigint }> = airdropClaimedLogs.map(log => ({
-    type: 'claim' as const,
-    walletAddress: (log.args as any).claimant as string,
-    truncatedAddress: truncateAddress((log.args as any).claimant as string),
-    txHash: log.transactionHash || '',
-    blockNumber: Number(log.blockNumber),
-    rawBlockNumber: log.blockNumber || 0n,
-    timestamp: '', // Will be filled after fetching block timestamps
-  }));
+  const claimEvents: Array<ActivityEvent & { rawBlockNumber: bigint }> = airdropClaimedLogs.map(log => {
+    const typedLog = log as any;
+    return {
+      type: 'claim' as const,
+      walletAddress: typedLog.args.claimant as string,
+      truncatedAddress: truncateAddress(typedLog.args.claimant as string),
+      txHash: log.transactionHash || '',
+      blockNumber: Number(log.blockNumber),
+      rawBlockNumber: log.blockNumber || 0n,
+      timestamp: '', // Will be filled after fetching block timestamps
+    };
+  });
 
   // Combine all events
   const allEvents = [...mintEvents, ...claimEvents];
@@ -310,7 +323,11 @@ export async function GET(request: NextRequest) {
     // Case 3: No cache or completely expired - must fetch fresh (blocking)
     console.log('❄️  Cold start: fetching initial activity (this will be slow)...');
     
-    const freshData = await fetchFreshActivity();
+    const freshData = await withTimeout(
+      fetchFreshActivity(),
+      TOTAL_FETCH_TIMEOUT_MS,
+      'Fetch recent activity'
+    );
 
     // Update cache
     activityCache = {
@@ -333,6 +350,18 @@ export async function GET(request: NextRequest) {
 
     // Determine error type and return appropriate response
     const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+    
+    // Timeout errors
+    if (errorMessage.includes('timed out')) {
+      return NextResponse.json(
+        { 
+          error: 'RPC request timed out', 
+          details: 'The blockchain RPC took too long to respond. The public Fuji RPC may be overloaded. Please try again in a few moments.',
+          timestamp: new Date().toISOString(),
+        },
+        { status: 504 } // Gateway Timeout
+      );
+    }
     
     // RPC or network errors
     if (errorMessage.includes('fetch') || errorMessage.includes('network') || errorMessage.includes('RPC')) {

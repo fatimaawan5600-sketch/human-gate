@@ -5,9 +5,14 @@
  * 
  * Protected route - requires signature-based authentication from ADMIN_WALLET_ADDRESS.
  * Shows wallet connection gate and signature verification before displaying dashboard.
+ * 
+ * Session Management:
+ * - Checks for existing valid session on mount (survives Fast Refresh / remounts)
+ * - Only prompts for signature if no valid session exists
+ * - Session stored in httpOnly cookie (secure, persistent)
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useAccount, useSignMessage } from 'wagmi';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { AdminStatCard } from '@/components/AdminStatCard';
@@ -58,6 +63,7 @@ interface VerificationMetrics {
 
 export default function AdminDashboard() {
   const [mounted, setMounted] = useState(false);
+  const [isCheckingSession, setIsCheckingSession] = useState(true); // New: session check loading state
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -75,14 +81,51 @@ export default function AdminDashboard() {
   const { address, isConnected } = useAccount();
   const { signMessageAsync } = useSignMessage();
 
+  // Track previous address to detect actual changes (Option B: defense-in-depth)
+  const prevAddressRef = useRef<string | undefined>(address);
+
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Watch for wallet changes and reset authentication
+  // Check for existing session on mount (Option A: session-based auth)
   useEffect(() => {
-    if (mounted && isAuthenticated) {
-      // When wallet changes, reset auth state to re-verify
+    if (mounted) {
+      checkExistingSession();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mounted]);
+
+  // Check if valid session already exists
+  const checkExistingSession = async () => {
+    setIsCheckingSession(true);
+    
+    try {
+      const response = await fetch('/api/admin/auth/check-session', {
+        method: 'GET',
+        credentials: 'include', // Include httpOnly cookie
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.authenticated) {
+          setIsAuthenticated(true);
+        }
+      }
+    } catch (error) {
+      // Session check failed - user needs to authenticate
+      console.error('Session check error:', error);
+    } finally {
+      setIsCheckingSession(false);
+    }
+  };
+
+  // Watch for wallet changes and reset authentication (Option B: fixed)
+  useEffect(() => {
+    // Only reset if address ACTUALLY changed to a different value
+    // (not just re-initialized to the same value or briefly undefined)
+    if (mounted && isAuthenticated && address && prevAddressRef.current && address !== prevAddressRef.current) {
+      // Real wallet switch detected - reset auth state
       setIsAuthenticated(false);
       setNonce(null);
       setMessage(null);
@@ -92,13 +135,19 @@ export default function AdminDashboard() {
       setTimeseriesData([]);
       setVerificationMetrics(null);
     }
-  }, [address, mounted]);
+    
+    // Update ref to current address (only if defined)
+    if (address) {
+      prevAddressRef.current = address;
+    }
+  }, [address, mounted, isAuthenticated]);
 
   // Fetch dashboard data after authentication
   useEffect(() => {
     if (isAuthenticated && !isLoadingData && !onchainMetrics) {
       fetchDashboardData();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated]);
 
   const fetchDashboardData = async () => {
@@ -106,34 +155,59 @@ export default function AdminDashboard() {
     setDataError(null);
 
     try {
-      // Fetch all four endpoints in parallel
-      const [onchainRes, activityRes, timeseriesRes, verificationRes] = await Promise.all([
-        fetch('/api/admin/onchain-metrics'),
-        fetch('/api/admin/recent-activity'),
-        fetch('/api/admin/timeseries-metrics'),
-        fetch('/api/admin/verification-metrics'),
-      ]);
-
-      // Check if any request failed authentication
-      if (!onchainRes.ok || !activityRes.ok || !timeseriesRes.ok || !verificationRes.ok) {
-        const failedRes = [onchainRes, activityRes, timeseriesRes, verificationRes].find(r => !r.ok);
-        if (failedRes?.status === 401) {
+      // Fetch endpoints SEQUENTIALLY with delays to avoid overwhelming RPC
+      // This prevents 30 concurrent RPC requests (3 endpoints × 10 parallel each)
+      
+      // 1. Fetch on-chain metrics first
+      const onchainRes = await fetch('/api/admin/onchain-metrics');
+      if (!onchainRes.ok) {
+        if (onchainRes.status === 401) {
           throw new Error('Session expired. Please re-authenticate.');
         }
-        throw new Error('Failed to fetch dashboard data');
+        throw new Error('Failed to fetch on-chain metrics');
       }
-
-      // Parse responses
-      const [onchain, activity, timeseries, verification] = await Promise.all([
-        onchainRes.json(),
-        activityRes.json(),
-        timeseriesRes.json(),
-        verificationRes.json(),
-      ]);
-
+      const onchain = await onchainRes.json();
       setOnchainMetrics(onchain);
+
+      // Small delay before next endpoint (1.5s)
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
+      // 2. Fetch recent activity second
+      const activityRes = await fetch('/api/admin/recent-activity');
+      if (!activityRes.ok) {
+        if (activityRes.status === 401) {
+          throw new Error('Session expired. Please re-authenticate.');
+        }
+        throw new Error('Failed to fetch recent activity');
+      }
+      const activity = await activityRes.json();
       setRecentActivity(activity.activity || []);
+
+      // Small delay before next endpoint (1.5s)
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
+      // 3. Fetch timeseries metrics third
+      const timeseriesRes = await fetch('/api/admin/timeseries-metrics');
+      if (!timeseriesRes.ok) {
+        if (timeseriesRes.status === 401) {
+          throw new Error('Session expired. Please re-authenticate.');
+        }
+        throw new Error('Failed to fetch timeseries metrics');
+      }
+      const timeseries = await timeseriesRes.json();
       setTimeseriesData(timeseries.timeseries || []);
+
+      // No delay needed after last on-chain endpoint
+      
+      // 4. Fetch verification metrics (mocked, fast) - can be parallel
+      const verificationRes = await fetch('/api/admin/verification-metrics');
+      if (!verificationRes.ok) {
+        if (verificationRes.status === 401) {
+          throw new Error('Session expired. Please re-authenticate.');
+        }
+        throw new Error('Failed to fetch verification metrics');
+      }
+      const verification = await verificationRes.json();
       setVerificationMetrics(verification);
 
     } catch (error) {
@@ -202,6 +276,7 @@ export default function AdminDashboard() {
           signature,
           nonce,
         }),
+        credentials: 'include', // Important: include cookies in request
       });
 
       const data = await response.json();
@@ -223,13 +298,13 @@ export default function AdminDashboard() {
     }
   };
 
-  // SSR hydration guard
-  if (!mounted) {
+  // SSR hydration guard + session check loading
+  if (!mounted || isCheckingSession) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
           <div className="w-8 h-8 border-2 border-gray-400 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-gray-600">Loading...</p>
+          <p className="text-gray-600">{!mounted ? 'Loading...' : 'Checking session...'}</p>
         </div>
       </div>
     );

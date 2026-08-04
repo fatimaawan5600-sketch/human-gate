@@ -148,6 +148,21 @@ export async function getVerifierBalance(): Promise<string> {
  */
 export async function mintSBT(recipient: Address, confidence: number): Promise<Hash> {
   try {
+    // DIAGNOSTIC: Check balance before minting
+    const balanceWei = await publicClient.getBalance({
+      address: account.address,
+    });
+    const avaxBalance = Number(balanceWei) / 1e18;
+    
+    console.log('='.repeat(60));
+    console.log('DIAGNOSTIC: Pre-Mint Balance Check');
+    console.log(`Verifier Address: ${account.address}`);
+    console.log(`RPC URL: ${FUJI_RPC_URL}`);
+    console.log(`Raw Balance (wei): ${balanceWei.toString()}`);
+    console.log(`Balance (AVAX): ${avaxBalance.toFixed(18)}`);
+    console.log(`Balance (rounded): ${avaxBalance.toFixed(6)} AVAX`);
+    console.log('='.repeat(60));
+    
     // Generate tokenURI with metadata
     const tokenURI = generateTokenURI(recipient, confidence);
 
@@ -155,11 +170,15 @@ export async function mintSBT(recipient: Address, confidence: number): Promise<H
     console.log(`Verifier wallet: ${account.address}`);
 
     // Call safeMint on the SBT contract
+    // Note: Explicit gas limit set to prevent viem estimation issues on Avalanche Fuji
+    // Typical safeMint with URI storage costs ~200-300k gas; we set 500k for safety margin
+    // Avalanche Fuji block gas limit is 15M, so 500k is well within bounds
     const txHash = await walletClient.writeContract({
       address: SBT_CONTRACT.address as Address,
       abi: SBT_CONTRACT.abi,
       functionName: 'safeMint',
       args: [recipient, tokenURI],
+      gas: 500000n, // Explicit gas limit: 500k gas units
     });
 
     console.log(`SBT mint transaction sent: ${txHash}`);
@@ -179,14 +198,32 @@ export async function mintSBT(recipient: Address, confidence: number): Promise<H
     return txHash;
   } catch (error) {
     console.error('Error minting SBT:', error);
+    
+    // Log the full error object for debugging
+    if (error instanceof Error) {
+      console.error('Full error details:', {
+        message: error.message,
+        name: error.name,
+        stack: error.stack,
+      });
+    }
 
     // Parse common errors for better user feedback
     if (error instanceof Error) {
       const errorMessage = error.message.toLowerCase();
 
-      // Insufficient gas/AVAX balance
-      if (errorMessage.includes('insufficient funds') || errorMessage.includes('gas')) {
+      // Check for ACTUAL insufficient funds error (not just any "gas" mention)
+      if (errorMessage.includes('insufficient funds for gas') || 
+          errorMessage.includes('insufficient funds for transfer') ||
+          errorMessage.includes('insufficient balance')) {
         throw new Error('Verifier wallet has insufficient AVAX balance to pay for gas. Please fund the wallet.');
+      }
+
+      // Gas limit exceeded (estimation or execution issue)
+      if (errorMessage.includes('exceeds block gas limit') || 
+          errorMessage.includes('gas limit exceeded') ||
+          errorMessage.includes('exceeds allowance')) {
+        throw new Error(`Gas limit issue: ${error.message}. This may indicate a contract state problem or RPC estimation failure.`);
       }
 
       // Contract execution reverted
@@ -194,7 +231,7 @@ export async function mintSBT(recipient: Address, confidence: number): Promise<H
         throw new Error('Minting transaction reverted. The recipient may already have an SBT or contract state is invalid.');
       }
 
-      // Generic error with original message
+      // Generic error with original message (preserve actual error details)
       throw new Error(`Failed to mint SBT: ${error.message}`);
     }
 

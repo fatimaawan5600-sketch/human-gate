@@ -19,8 +19,20 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { address, message, signature, nonce } = body;
 
+    // DIAGNOSTIC LOG: Request received
+    console.log('='.repeat(80));
+    console.log('ADMIN VERIFY REQUEST RECEIVED');
+    console.log('Verify request:', { 
+      address, 
+      nonce: nonce ? nonce.slice(0, 10) + '...' : 'MISSING',
+      signatureLength: signature ? signature.length : 0,
+      messageLength: message ? message.length : 0,
+    });
+    console.log('='.repeat(80));
+
     // Validate required fields
     if (!address || typeof address !== 'string') {
+      console.log('❌ Validation failed: Missing or invalid address');
       return NextResponse.json(
         { error: 'Missing or invalid address', verified: false },
         { status: 400 }
@@ -59,15 +71,24 @@ export async function POST(request: NextRequest) {
     // Verify signature and create session
     let sessionToken: string;
     try {
+      console.log('🔐 Calling verifyAdminSignatureAndCreateSession...');
       sessionToken = await verifyAdminSignatureAndCreateSession(
         address as Address,
         message,
         signature as Hex,
         nonce
       );
+      console.log('✅ Signature verified successfully, session token created');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Signature verification failed';
-      console.error('Admin signature verification error:', errorMessage);
+      console.error('❌ Admin signature verification FAILED:', errorMessage);
+      console.error('Full error object:', error);
+      
+      console.log('='.repeat(80));
+      console.log('ADMIN VERIFY RESPONSE: 401 UNAUTHORIZED');
+      console.log('Returning status: 401');
+      console.log('Error message:', errorMessage);
+      console.log('='.repeat(80));
       
       return NextResponse.json(
         { error: errorMessage, verified: false },
@@ -86,7 +107,17 @@ export async function POST(request: NextRequest) {
     });
 
     // Set httpOnly session cookie
-    response.headers.set('Set-Cookie', createAdminSessionCookie(sessionToken));
+    const cookieValue = createAdminSessionCookie(sessionToken);
+    response.headers.set('Set-Cookie', cookieValue);
+
+    // DIAGNOSTIC LOG: Success response
+    console.log('='.repeat(80));
+    console.log('ADMIN VERIFY RESPONSE: 200 SUCCESS');
+    console.log('Returning status: 200');
+    console.log('Setting cookie:', response.headers.get('Set-Cookie') ? 'YES' : 'NO');
+    console.log('Cookie value (truncated):', cookieValue.slice(0, 100) + '...');
+    console.log('Session token length:', sessionToken.length);
+    console.log('='.repeat(80));
 
     return response;
 

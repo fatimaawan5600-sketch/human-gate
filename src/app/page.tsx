@@ -97,7 +97,7 @@ export default function Home() {
                         Welcome to Human Gate
                       </h2>
                       <p className="text-gray-600 dark:text-gray-300 mb-8 max-w-2xl mx-auto">
-                        Connect your wallet to prove you're human and claim your airdrop.
+                        Connect your wallet to prove you&apos;re human and claim your airdrop.
                         Our AI-powered liveness verification ensures only real humans can participate.
                       </p>
                       <div className="flex flex-col items-center gap-4 text-sm text-gray-500 dark:text-gray-400">
@@ -135,7 +135,7 @@ export default function Home() {
                         Claim Your Airdrop
                       </h2>
                       <p className="text-gray-600 dark:text-gray-300 mb-8 text-center">
-                        You're verified! Claim your airdrop rewards below.
+                        You&apos;re verified! Claim your airdrop rewards below.
                       </p>
                       <ClaimAirdrop />
                     </div>

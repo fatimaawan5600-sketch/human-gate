@@ -18,23 +18,28 @@ const NONCE_EXPIRY_MS = 5 * 60 * 1000;
 // Session cookie name
 const ADMIN_SESSION_COOKIE = 'admin_session';
 
-// In-memory nonce store (admin-specific, separate from user verification)
+// In-memory nonce store (dev-mode-safe: survives Next.js hot-reload)
+// Admin-specific, separate from user verification; suitable for single-instance deployment
 interface AdminNonceData {
   address: Address;
   timestamp: number;
   used: boolean;
 }
 
-const adminNonceStore = new Map<string, AdminNonceData>();
+// Store on globalThis to survive Next.js hot-reload in dev mode
+const adminNonceStore = (globalThis as any).__humanGateAdminNonceStore as Map<string, AdminNonceData> | undefined
+  ?? ((globalThis as any).__humanGateAdminNonceStore = new Map<string, AdminNonceData>());
 
-// In-memory session store (admin-specific)
+// In-memory session store (dev-mode-safe: survives Next.js hot-reload)
 interface AdminSessionData {
   address: Address;
   timestamp: number;
   expiresAt: number;
 }
 
-const adminSessionStore = new Map<string, AdminSessionData>();
+// Store on globalThis to survive Next.js hot-reload in dev mode
+const adminSessionStore = (globalThis as any).__humanGateAdminSessionStore as Map<string, AdminSessionData> | undefined
+  ?? ((globalThis as any).__humanGateAdminSessionStore = new Map<string, AdminSessionData>());
 
 /**
  * Get the configured admin wallet address from environment
@@ -104,41 +109,66 @@ export async function verifyAdminSignatureAndCreateSession(
   signature: Hex,
   nonce: string
 ): Promise<string> {
+  console.log('  → Step 1: Checking if admin wallet is configured...');
   // Step 1: Check if admin wallet is configured
   const adminAddress = getAdminWalletAddress();
   if (!adminAddress) {
+    console.log('  ❌ Step 1 FAILED: Admin wallet not configured');
     throw new Error('Admin wallet not configured');
   }
+  console.log('  ✓ Step 1 PASSED: Admin wallet configured:', adminAddress);
 
+  console.log('  → Step 2: Checking if provided address matches admin wallet...');
+  console.log('    Provided:', address.toLowerCase());
+  console.log('    Expected:', adminAddress.toLowerCase());
   // Step 2: Check if provided address matches admin wallet
   if (address.toLowerCase() !== adminAddress.toLowerCase()) {
+    console.log('  ❌ Step 2 FAILED: Address mismatch');
     throw new Error('Unauthorized: Not admin wallet');
   }
+  console.log('  ✓ Step 2 PASSED: Address matches admin wallet');
 
+  console.log('  → Step 3: Checking if nonce exists in store...');
   // Step 3: Check if nonce exists in store
   const nonceData = adminNonceStore.get(nonce);
   if (!nonceData) {
+    console.log('  ❌ Step 3 FAILED: Nonce not found in store');
+    console.log('    Current nonce store size:', adminNonceStore.size);
     throw new Error('Invalid nonce: nonce not found');
   }
+  console.log('  ✓ Step 3 PASSED: Nonce found in store');
 
+  console.log('  → Step 4: Checking if nonce has been used...');
   // Step 4: Check if nonce has been used
   if (nonceData.used) {
+    console.log('  ❌ Step 4 FAILED: Nonce already used');
     throw new Error('Invalid nonce: nonce already used');
   }
+  console.log('  ✓ Step 4 PASSED: Nonce not yet used');
 
+  console.log('  → Step 5: Checking if nonce has expired...');
   // Step 5: Check if nonce has expired
   const now = Date.now();
   const age = now - nonceData.timestamp;
+  console.log('    Nonce age:', age, 'ms (max allowed:', NONCE_EXPIRY_MS, 'ms)');
   if (age > NONCE_EXPIRY_MS) {
     adminNonceStore.delete(nonce);
+    console.log('  ❌ Step 5 FAILED: Nonce expired');
     throw new Error('Invalid nonce: nonce expired');
   }
+  console.log('  ✓ Step 5 PASSED: Nonce not expired');
 
+  console.log('  → Step 6: Checking if nonce address matches claimed address...');
   // Step 6: Check if nonce address matches claimed address
   if (nonceData.address.toLowerCase() !== address.toLowerCase()) {
+    console.log('  ❌ Step 6 FAILED: Nonce address mismatch');
+    console.log('    Nonce address:', nonceData.address.toLowerCase());
+    console.log('    Claimed address:', address.toLowerCase());
     throw new Error('Invalid nonce: address mismatch');
   }
+  console.log('  ✓ Step 6 PASSED: Nonce address matches');
 
+  console.log('  → Step 7: Verifying signature with viem...');
   // Step 7: Verify the signature
   let isValid: boolean;
   try {
@@ -147,18 +177,26 @@ export async function verifyAdminSignatureAndCreateSession(
       message,
       signature,
     });
+    console.log('    Viem verifyMessage returned:', isValid);
   } catch (error) {
+    console.log('  ❌ Step 7 FAILED: Viem threw error');
+    console.error('    Viem error:', error);
     throw new Error(`Signature verification failed: ${error instanceof Error ? error.message : 'unknown error'}`);
   }
 
   if (!isValid) {
+    console.log('  ❌ Step 7 FAILED: Signature does not match message');
     throw new Error('Invalid signature: signature does not match message');
   }
+  console.log('  ✓ Step 7 PASSED: Signature is valid');
 
+  console.log('  → Step 8: Marking nonce as used...');
   // Step 8: Mark nonce as used
   nonceData.used = true;
   adminNonceStore.set(nonce, nonceData);
+  console.log('  ✓ Step 8 PASSED: Nonce marked as used');
 
+  console.log('  → Step 9: Creating session token...');
   // Step 9: Create session token
   const sessionToken = generateAdminNonce(); // Reuse nonce generation for session token
   const expiresAt = now + SESSION_EXPIRY_MS;
@@ -168,6 +206,8 @@ export async function verifyAdminSignatureAndCreateSession(
     timestamp: now,
     expiresAt,
   });
+  console.log('  ✓ Step 9 PASSED: Session token created and stored');
+  console.log('    Session expires at:', new Date(expiresAt).toISOString());
 
   return sessionToken;
 }
