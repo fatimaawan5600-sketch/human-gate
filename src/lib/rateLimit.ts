@@ -32,8 +32,8 @@ export const RATE_LIMITS = {
     perWallet: { maxRequests: 10, windowMs: 60 * 1000 },  // 10 requests per wallet per minute
   },
   verify: {
-    perIP: { maxRequests: 5, windowMs: 60 * 1000 },       // 5 requests per IP per minute
-    perWallet: { maxRequests: 3, windowMs: 60 * 1000 },   // 3 requests per wallet per minute
+    perIP: { maxRequests: 20, windowMs: 60 * 1000 },      // 20 requests per IP per minute
+    perWallet: { maxRequests: 10, windowMs: 60 * 1000 },  // 10 requests per wallet per minute
   },
 } as const;
 

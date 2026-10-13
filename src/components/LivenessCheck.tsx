@@ -121,6 +121,16 @@ export function LivenessCheck({ onVerificationComplete }: LivenessCheckProps) {
 
       if (!sessionResponse.ok) {
         const errorData = await sessionResponse.json();
+        
+        // Handle rate limit specifically
+        if (sessionResponse.status === 429) {
+          const retryAfter = errorData.retryAfter;
+          const waitMessage = retryAfter 
+            ? `Too many attempts. Please wait ${retryAfter} seconds and try again.`
+            : 'Too many attempts. Please wait a moment and try again.';
+          throw new Error(waitMessage);
+        }
+        
         throw new Error(errorData.error || 'Failed to create session');
       }
 
